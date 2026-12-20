@@ -1,8 +1,109 @@
 import socketserver
 import threading
+from itertools import takewhile
+from string import digits
 
 HOST = "localhost"
 PORT = 6379
+
+
+CRLF = "\r\n"
+RESP_TYPE_SIGNIFIERS = ["$"]
+
+
+class RESPParserException(Exception):
+    pass
+
+
+def from_resp_partial(input: bytes) -> str:
+    print(f"Processing partial with data: '{input}'")
+    str_data = input.decode()
+    type = str_data[0]
+
+    if not type:
+        raise RESPParserException("RESP input appears to be empty...")
+
+    match type:
+        case "$":  # Bulk string
+            length_digits = [
+                int(char)
+                for char in takewhile(lambda char: char in digits, str_data[1:])
+            ]
+
+            first_delimiter_idx = len(length_digits) + 1
+
+            first_crlf, string_content, last_crlf = (
+                str_data[first_delimiter_idx : first_delimiter_idx + 2],
+                str_data[first_delimiter_idx + 2 : -2],
+                str_data[-2:],
+            )
+
+            print("first_crlf", first_crlf)
+            print("string_content", string_content)
+            print("last_crlf", last_crlf)
+
+            if first_crlf != CRLF:
+                raise RESPParserException(
+                    f"Expected CRLF after string length, got: '{first_crlf}'"
+                )
+            if last_crlf != CRLF:
+                raise RESPParserException("Expected CRLF at end of string")
+
+            return string_content
+
+        # case "*":  # Array
+
+        case _:
+            raise RESPParserException(
+                f"Type '{type}' might be valid RESP but it's not handled yet..."
+            )
+
+
+def from_resp_array(input: bytes) -> list[str]:
+    str_data = input.decode()
+    type = str_data[0]
+
+    if not type:
+        raise RESPParserException("RESP input appears to be empty...")
+
+    if type != "*":
+        raise RESPParserException(f"RESP of type '{type}' is not an array...")
+
+    length_digits = [
+        int(char) for char in takewhile(lambda char: char in digits, str_data[1:])
+    ]
+
+    first_delimiter_idx = 1 + len(length_digits)
+    print("STR_DATA", str_data, length_digits)
+    crlf, rest = (
+        str_data[first_delimiter_idx : first_delimiter_idx + 2],
+        str_data[first_delimiter_idx + 2 :],
+    )
+
+    print("REST", rest)
+
+    if crlf != CRLF:
+        raise RESPParserException(f"Expected CRLF after array length, got: '{crlf}'")
+
+    raw_parts: list[bytes] = []
+    current_part_chars: list[str] = []
+    for idx, char in enumerate(rest):
+        if idx != 0 and current_part_chars and char in RESP_TYPE_SIGNIFIERS:
+            raw_parts.append("".join(current_part_chars).encode())
+            current_part_chars = []
+
+        current_part_chars.append(char)
+
+        if idx == len(rest) - 1:
+            raw_parts.append("".join(current_part_chars).encode())
+
+    print(f"Shipping up raw parts: '{raw_parts}'")
+
+    return [from_resp_partial(partial) for partial in raw_parts]
+
+
+def to_resp(input: str) -> bytes:
+    pass
 
 
 class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
@@ -14,8 +115,17 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
             data = self.request.recv(1024)
             if not data:
                 break
+            print(f"DATA IN:: {data}")
+            parsed = from_resp_array(data)
+            print(f"PARSED?:: {parsed}")
 
-            response = b"+PONG\r\n"
+            if parsed[0].upper() == "ECHO":
+                print("It's an echo!!")
+                echo_return = parsed[1]
+                response = f"${len(echo_return)}\r\n{echo_return}\r\n".encode()
+            else:
+                response = b"+PONG\r\n"
+
             self.request.sendall(response)
 
 
@@ -31,33 +141,11 @@ def main():
 
     with server:
         try:
-            # address = server.server_address
-            # print(f"Connection from: {address}")
             print("Instantiated server!")
             print(server)
-
             server.serve_forever()
-
-            # server_thread = threading.Thread(target=server.serve_forever)
-            # server_thread.daemon = True
-            # server_thread.start()
-            # server.serve_forever()
-            # print(f"Server loop running in thread: {server_thread.name}")
         except KeyboardInterrupt:
             server.shutdown()
-
-            # server.shutdown()
-
-            # connection, address = server.accept()
-
-            # with connection:
-            #     print(f"Connection from: {address}")
-            #     while True:
-            #         data = connection.recv(1024)
-            #         if not data:
-            #             break
-            #         print(f"RECEIVED:\n=====\n{data}\n======\n\n")
-            #         connection.sendall(b"+PONG\r\n")
 
 
 if __name__ == "__main__":
