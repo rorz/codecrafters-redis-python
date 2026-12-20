@@ -1,14 +1,23 @@
 import socket  # noqa: F401
 
+HOSTNAME = "localhost"
+PORT = 6379
+
 
 def main():
-    # You can use print statements as follows for debugging, they'll be visible when running tests.
-    print("Logs from your program will appear here!")
+    with socket.create_server(
+        address=(HOSTNAME, PORT), reuse_port=True
+    ) as server_socket:
+        connection, address = server_socket.accept()
 
-    # Uncomment the code below to pass the first stage
-    #
-    server_socket = socket.create_server(("localhost", 6379), reuse_port=True)
-    server_socket.accept()  # wait for client
+        with connection:
+            print(f"Connection from: {address}")
+            while True:
+                data = connection.recv(1024)
+                if not data:
+                    break
+                print(f"RECEIVED:\n=====\n{data}\n======\n\n")
+                connection.sendall(b"+PONG\r\n")
 
 
 if __name__ == "__main__":
