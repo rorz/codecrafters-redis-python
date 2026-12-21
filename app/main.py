@@ -1,5 +1,6 @@
 import socketserver
 import threading
+import time
 from collections import defaultdict
 from itertools import takewhile
 from string import digits
@@ -121,7 +122,7 @@ def to_resp_simple_string(input: str) -> bytes:
 class ThreadedTCPServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
-    cache: dict
+    cache: dict[str, tuple[str, int]]
     cache_lock: threading.Lock
 
     def __init__(
@@ -136,13 +137,32 @@ class ThreadedTCPServer(socketserver.ThreadingTCPServer):
         self.cache_lock = threading.Lock()
         super().__init__(server_address, RequestHandlerClass, bind_and_activate)
 
-    def setValue(self, key: str, value: str):
+    def get_unix_ms(self) -> int:
+        return time.time_ns() // 1_000_000
+
+    def setValue(self, key: str, value: str, expires_in_ms: int | None):
+        expires_at_ms = (
+            -1 if expires_in_ms is None else self.get_unix_ms() + expires_in_ms
+        )
+
         with self.cache_lock:
-            self.cache[key] = value
+            self.cache[key] = (value, expires_at_ms)
 
     def getValue(self, key: str) -> str | None:
         with self.cache_lock:
-            return self.cache.get(key)
+            result = self.cache.get(key)
+            if not result:
+                return None
+
+            value, expires_at_ms = result
+
+            never_expires = expires_at_ms == -1
+            still_fresh = expires_at_ms >= self.get_unix_ms()
+
+            if never_expires or still_fresh:
+                return value
+
+            return None
 
 
 class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
@@ -168,7 +188,22 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
             case "SET":
                 key = input[1]
                 value = input[2]
-                self.server.setValue(key, value)
+                expires_in_ms = None
+
+                try:
+                    expires_keyword = input[3]
+                    expires_in_string = input[4]
+
+                    if expires_keyword and expires_in_string:
+                        if expires_keyword.upper() == "PX":
+                            expires_in_ms = int(expires_in_string)
+                        elif expires_keyword.upper() == "EX":
+                            expires_in_ms = int(expires_in_string) * 1_000
+                except IndexError:
+                    pass
+
+                self.server.setValue(key, value, expires_in_ms)
+
                 return to_resp_simple_string("OK")
             case "GET":
                 key = input[1]
