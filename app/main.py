@@ -1,7 +1,9 @@
 import socketserver
 import threading
+from collections import defaultdict
 from itertools import takewhile
 from string import digits
+from typing import Any, Callable, Self
 
 HOST = "localhost"
 PORT = 6379
@@ -13,6 +15,9 @@ RESP_TYPE_SIGNIFIERS = ["$"]
 
 class RESPParserException(Exception):
     pass
+
+
+cache = {}
 
 
 def from_resp_partial(input: bytes) -> str:
@@ -106,7 +111,46 @@ def to_resp(input: str) -> bytes:
     pass
 
 
+class ThreadedTCPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    cache: dict
+    cache_lock: threading.Lock
+
+    def __init__(
+        self,
+        server_address: socketserver._AfInetAddress | socketserver._AfInet6Address,
+        RequestHandlerClass: Callable[
+            [Any, tuple[str, int], Self], socketserver.BaseRequestHandler
+        ],
+        bind_and_activate: bool = True,
+    ) -> None:
+        self.cache = {}
+        self.cache_lock = threading.Lock()
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate)
+
+    def setValue(self, key: str, value: str):
+        with self.cache_lock:
+            self.cache[key] = value
+
+    def getValue(self, key: str) -> str | None:
+        with self.cache_lock:
+            return self.cache.get(key)
+
+
 class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
+    cache: defaultdict
+    server: ThreadedTCPServer  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    def __init__(
+        self,
+        request: socketserver._RequestType,
+        client_address: tuple[str, int],
+        server: socketserver.BaseServer,
+    ) -> None:
+        self.cache = defaultdict(str)
+        super().__init__(request, client_address, server)
+
     def handle(self) -> None:
         current_thread = threading.current_thread()
         print(f'Current Thread "{current_thread}"')
@@ -119,19 +163,30 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
             parsed = from_resp_array(data)
             print(f"PARSED?:: {parsed}")
 
+            response: bytes
+
             if parsed[0].upper() == "ECHO":
                 print("It's an echo!!")
                 echo_return = parsed[1]
                 response = f"${len(echo_return)}\r\n{echo_return}\r\n".encode()
+            elif parsed[0].upper() == "SET":
+                print("It's a SET!!")
+                key = parsed[1]
+                value = parsed[2]
+                self.server.setValue(key, value)
+                response = b"+OK\r\n"
+            elif parsed[0].upper() == "GET":
+                print("It's a GET!!")
+                key = parsed[1]
+                value = self.server.getValue(key)
+                if not value:
+                    response = b"$-1\r\n"
+                else:
+                    response = f"${len(value)}\r\n{value}\r\n".encode()
             else:
                 response = b"+PONG\r\n"
 
             self.request.sendall(response)
-
-
-class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    allow_reuse_address = True
-    daemon_threads = True
 
 
 def main():
