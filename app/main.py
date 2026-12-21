@@ -112,17 +112,19 @@ def to_resp_bulk_string(input: str) -> bytes:
     return f"${len(input)}\r\n{input}\r\n".encode()
 
 
-RESP_NULL_BULK_STRING = b"$-1\r\n"
-
-
 def to_resp_simple_string(input: str) -> bytes:
     return f"+{input}\r\n".encode()
+
+
+RESP_NULL_BULK_STRING = b"$-1\r\n"
+RESP_OK = to_resp_simple_string("OK")
+RESP_PONG = to_resp_simple_string("PONG")
 
 
 class ThreadedTCPServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
-    cache: dict[str, tuple[str, int]]
+    cache: dict[str, tuple[str, int, str]]
     cache_lock: threading.Lock
 
     def __init__(
@@ -140,27 +142,27 @@ class ThreadedTCPServer(socketserver.ThreadingTCPServer):
     def get_unix_ms(self) -> int:
         return time.time_ns() // 1_000_000
 
-    def setValue(self, key: str, value: str, expires_in_ms: int | None):
+    def setValue(self, key: str, value: str, expires_in_ms: int | None, type: str):
         expires_at_ms = (
             -1 if expires_in_ms is None else self.get_unix_ms() + expires_in_ms
         )
 
         with self.cache_lock:
-            self.cache[key] = (value, expires_at_ms)
+            self.cache[key] = (value, expires_at_ms, type)
 
-    def getValue(self, key: str) -> str | None:
+    def getValue(self, key: str) -> tuple[str, str] | None:
         with self.cache_lock:
             result = self.cache.get(key)
             if not result:
                 return None
 
-            value, expires_at_ms = result
+            value, expires_at_ms, type = result
 
             never_expires = expires_at_ms == -1
             still_fresh = expires_at_ms >= self.get_unix_ms()
 
             if never_expires or still_fresh:
-                return value
+                return (value, type)
 
             return None
 
@@ -202,17 +204,26 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 except IndexError:
                     pass
 
-                self.server.setValue(key, value, expires_in_ms)
+                self.server.setValue(key, value, expires_in_ms, "string")
 
-                return to_resp_simple_string("OK")
+                return RESP_OK
             case "GET":
                 key = input[1]
-                value = self.server.getValue(key)
-                if value:
+                result = self.server.getValue(key)
+                if result:
+                    (value, _) = result
                     return to_resp_bulk_string(value)
                 return RESP_NULL_BULK_STRING
+            case "TYPE":
+                key = input[1]
+                result = self.server.getValue(key)
+                if result:
+                    (_, type) = result
+                    return to_resp_simple_string(type)
+
+                return to_resp_simple_string("none")
             case _:
-                return to_resp_simple_string("PONG")
+                return RESP_PONG
 
     def handle(self) -> None:
         current_thread = threading.current_thread()
