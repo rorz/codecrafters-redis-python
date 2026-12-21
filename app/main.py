@@ -107,8 +107,15 @@ def from_resp_array(input: bytes) -> list[str]:
     return [from_resp_partial(partial) for partial in raw_parts]
 
 
-def to_resp(input: str) -> bytes:
-    pass
+def to_resp_bulk_string(input: str) -> bytes:
+    return f"${len(input)}\r\n{input}\r\n".encode()
+
+
+RESP_NULL_BULK_STRING = b"$-1\r\n"
+
+
+def to_resp_simple_string(input: str) -> bytes:
+    return f"+{input}\r\n".encode()
 
 
 class ThreadedTCPServer(socketserver.ThreadingTCPServer):
@@ -151,6 +158,27 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
         self.cache = defaultdict(str)
         super().__init__(request, client_address, server)
 
+    def process_request(self, input: list[str]) -> bytes:
+        command = input[0].upper()
+
+        match command:
+            case "ECHO":
+                return_value = input[1]
+                return to_resp_bulk_string(return_value)
+            case "SET":
+                key = input[1]
+                value = input[2]
+                self.server.setValue(key, value)
+                return to_resp_simple_string("OK")
+            case "GET":
+                key = input[1]
+                value = self.server.getValue(key)
+                if value:
+                    return to_resp_bulk_string(value)
+                return RESP_NULL_BULK_STRING
+            case _:
+                return to_resp_simple_string("PONG")
+
     def handle(self) -> None:
         current_thread = threading.current_thread()
         print(f'Current Thread "{current_thread}"')
@@ -163,28 +191,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
             parsed = from_resp_array(data)
             print(f"PARSED?:: {parsed}")
 
-            response: bytes
-
-            if parsed[0].upper() == "ECHO":
-                print("It's an echo!!")
-                echo_return = parsed[1]
-                response = f"${len(echo_return)}\r\n{echo_return}\r\n".encode()
-            elif parsed[0].upper() == "SET":
-                print("It's a SET!!")
-                key = parsed[1]
-                value = parsed[2]
-                self.server.setValue(key, value)
-                response = b"+OK\r\n"
-            elif parsed[0].upper() == "GET":
-                print("It's a GET!!")
-                key = parsed[1]
-                value = self.server.getValue(key)
-                if not value:
-                    response = b"$-1\r\n"
-                else:
-                    response = f"${len(value)}\r\n{value}\r\n".encode()
-            else:
-                response = b"+PONG\r\n"
+            response = self.process_request(parsed)
 
             self.request.sendall(response)
 
